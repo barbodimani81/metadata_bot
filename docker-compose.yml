@@ -1,0 +1,13 @@
+version: '3.8'
+
+services:
+  bot:
+    build: .
+    container_name: metadata_bot
+    restart: always
+    env_file:
+      - .env
+    volumes:
+      # Mount temp directory and log file to persist/inspect on host
+      - ./temp:/app/temp
+      - ./bot.log:/app/bot.log
