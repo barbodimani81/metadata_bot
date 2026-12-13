@@ -1,6 +1,6 @@
 # Telegram metadata cleaner
 
-Send the original image or video as a **File / Document** to avoid Telegram compression. The bot returns a cleaned document with `-X` before the filename extension, for example `holiday.MP4` becomes `holiday-X.MP4`. When Telegram omits the filename, the bot uses `cleaned-X` with the detected extension. Use one running bot instance per token.
+Send the original image or video as a **File / Document** to avoid Telegram compression. The bot returns a cleaned document with the original filename. When Telegram omits the filename, the bot uses `cleaned` with the detected extension. A small progress bar in each file's status message shows when the bot is receiving, cleaning, or sending it. Use one running bot instance per token.
 
 Send any number of supported files, including Telegram albums. Each file gets its own reply as soon as it finishes. Both modes process multiple files in parallel and queue the rest in memory. By default the bot uses one slot per detected CPU, with at least two slots. To change that limit, set a positive integer such as `MAX_CONCURRENT_FILES=8` in `.env` and recreate the bot container. Available temporary storage can reduce the number running at once.
 

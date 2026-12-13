@@ -21,6 +21,7 @@ API_URL = "http://telegram-api:8081"
 LOCAL_TIMEOUT = 3600
 LOCAL_MAX_MB = 2000
 CLOUD_MAX_BYTES = 20 * 1024 * 1024
+PROGRESS_DELAY = 2
 logger = logging.getLogger(__name__)
 
 
@@ -144,9 +145,9 @@ async def media(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def process_file(msg, obj, context, cancel):
     try:
-        status = await msg.reply_text("در حال برداشتن متادیتا", do_quote=True)
+        status = await msg.reply_text("▱▱▱▱ در صف", do_quote=True)
         try:
-            result = await clean_and_send(msg, obj, context, cancel)
+            result = await clean_and_send(msg, obj, context, cancel, status)
         except MediaError as exc:
             logger.warning("Media rejected: %s", exc)
             result = "پاک‌سازی این فایل با حفظ کیفیت قابل تأیید نبود. " + help_text(context.application.bot_data["limit_mb"])
@@ -165,17 +166,41 @@ def output_filename(original: str | None, cleaned: Path) -> str:
     name = (original or "").replace("\\", "/").rsplit("/", 1)[-1]
     name = re.sub(r"[\x00-\x1f\x7f]", "_", name)
     if name in {"", ".", ".."}:
-        name = cleaned.name
+        return cleaned.name
+    if len(name.encode()) <= 255:
+        return name
     stem, extension = os.path.splitext(name)
-    # Leave room for -X on filesystems with a 255-byte component limit.
-    if len(extension.encode()) > 252:
+    if len(extension.encode()) >= 255:
         extension = cleaned.suffix
-    budget = 253 - len(extension.encode())
+    budget = 255 - len(extension.encode())
     stem = stem.encode()[:budget].decode(errors="ignore")
-    return f"{stem}-X{extension}"
+    return stem + extension
 
 
-async def clean_and_send(msg, obj, context, cancel):
+@asynccontextmanager
+async def progress_stage(status, text):
+    finished = asyncio.Event()
+
+    async def show_if_waiting():
+        try:
+            await asyncio.wait_for(finished.wait(), timeout=PROGRESS_DELAY)
+            return
+        except asyncio.TimeoutError:
+            pass
+        try:
+            await status.edit_text(text)
+        except TelegramError:
+            logger.debug("Could not update progress", exc_info=True)
+
+    reporter = asyncio.create_task(show_if_waiting())
+    try:
+        yield
+    finally:
+        finished.set()
+        await reporter
+
+
+async def clean_and_send(msg, obj, context, cancel, status):
     local = context.application.bot.local_mode
     root = API_ROOT if local else gettempdir()
     async with context.application.bot_data["capacity"].claim(root, obj.file_size, cancel) as acquired:
@@ -185,28 +210,32 @@ async def clean_and_send(msg, obj, context, cancel):
             return "فضای کافی روی سرور موجود نیست. لطفاً بعداً تلاش کنید."
         with TemporaryDirectory(dir=root, prefix="clean-") as directory:
             source = Path(directory) / "upload"
-            await receive(context.bot, obj, source, local)
+            async with progress_stage(status, "▰▱▱▱ دریافت فایل"):
+                await receive(context.bot, obj, source, local)
             if cancel.is_set():
                 return "عملیات متوقف شد."
-            cleaned = await asyncio.to_thread(clean, source)
+            async with progress_stage(status, "▰▰▱▱ پاک‌سازی"):
+                cleaned = await asyncio.to_thread(clean, source)
             if cancel.is_set():
                 return "عملیات متوقف شد."
             filename = output_filename(getattr(obj, "file_name", None), cleaned)
             caption = "ورژن نهایی"
             if not msg.document:
                 caption += "؛ برای کیفیت فایل اصلی، آن را به صورت File / Document بفرستید."
-            if local:
-                if cleaned.stat().st_size > LOCAL_MAX_MB * 1_000_000:
-                    return "حجم خروجی از سقف ارسال تلگرام بیشتر است."
-                # PTB sends a file URI to the API server without buffering the media in RAM.
-                cleaned = cleaned.rename(cleaned.with_name(filename))
-                await msg.reply_document(document=cleaned, caption=caption, do_quote=True,
-                                         read_timeout=LOCAL_TIMEOUT, write_timeout=LOCAL_TIMEOUT)
-            else:
-                with cleaned.open("rb") as upload:
-                    await msg.reply_document(document=upload, filename=filename, caption=caption, do_quote=True,
-                                             read_timeout=90, write_timeout=90)
-    return "انجام شد."
+            if local and cleaned.stat().st_size > LOCAL_MAX_MB * 1_000_000:
+                return "حجم خروجی از سقف ارسال تلگرام بیشتر است."
+            async with progress_stage(status, "▰▰▰▱ ارسال فایل"):
+                if local:
+                    # PTB sends a file URI to the API server without buffering the media in RAM.
+                    cleaned = cleaned.rename(cleaned.with_name(filename))
+                    await msg.reply_document(document=cleaned, caption=caption, do_quote=True,
+                                             disable_content_type_detection=True,
+                                             read_timeout=LOCAL_TIMEOUT, write_timeout=LOCAL_TIMEOUT)
+                else:
+                    with cleaned.open("rb") as upload:
+                        await msg.reply_document(document=upload, filename=filename, caption=caption, do_quote=True,
+                                                 disable_content_type_detection=True, read_timeout=90, write_timeout=90)
+    return "▰▰▰▰ انجام شد."
 
 
 def build_app(token: str, *, local: bool = False, limit_mb: int = LOCAL_MAX_MB,

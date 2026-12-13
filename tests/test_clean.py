@@ -73,10 +73,11 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
 
         cleaned = Path("cleaned.jpg")
         for original, expected in [
-            (None, "cleaned-X.jpg"), ("snapshot", "snapshot-X"),
-            ("../Album/عکس روز.JPEG", "عکس روز-X.JPEG"),
-            (r"C:\Album\my.trip.jpg", "my.trip-X.jpg"),
-            ("é" * 125 + ".jpeg", "é" * 124 + "-X.jpeg"),
+            (None, "cleaned.jpg"), ("snapshot", "snapshot"),
+            ("../Album/عکس روز.JPEG", "عکس روز.JPEG"),
+            (r"C:\Album\my.trip.jpg", "my.trip.jpg"),
+            ("original-X.png", "original-X.png"),
+            ("é" * 126 + ".jpeg", "é" * 125 + ".jpeg"),
         ]:
             with self.subTest(original=original):
                 self.assertEqual(output_filename(original, cleaned), expected)
@@ -160,8 +161,9 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         async def download(destination, **kwargs):
             destination.write_bytes(source)
 
-        async def upload(*, document, filename, **kwargs):
-            self.assertEqual(filename, "My.photo-X.PNG")
+        async def upload(*, document, filename, disable_content_type_detection, **kwargs):
+            self.assertTrue(disable_content_type_detection)
+            self.assertEqual(filename, "My.photo.PNG")
             self.assertEqual(document.read(), clean_bytes)
 
         msg = SimpleNamespace(document=SimpleNamespace(file_size=len(source), file_id="fixture", file_name="My.photo.PNG"),
@@ -171,8 +173,29 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await media(SimpleNamespace(effective_message=msg), ctx)
         await app.finish()
         msg.reply_document.assert_awaited_once()
-        msg.reply_text.assert_awaited_once_with("در حال برداشتن متادیتا", do_quote=True)
-        self.assertEqual(msg.reply_text.return_value.edit_text.await_args.args, ("انجام شد.",))
+        msg.reply_text.assert_awaited_once_with("▱▱▱▱ در صف", do_quote=True)
+        self.assertEqual(msg.reply_text.return_value.edit_text.await_args.args, ("▰▰▰▰ انجام شد.",))
+
+    async def test_progress_edits_only_during_a_wait(self):
+        from telegram.error import TelegramError
+        from bot import progress_stage
+
+        status = AsyncMock()
+        async with progress_stage(status, "▰▱▱▱ دریافت فایل"):
+            pass
+        status.edit_text.assert_not_awaited()
+
+        attempted = asyncio.Event()
+
+        async def failed_edit(text):
+            attempted.set()
+            raise TelegramError("Status message unavailable")
+
+        status.edit_text.side_effect = failed_edit
+        with patch("bot.PROGRESS_DELAY", 0.001):
+            async with progress_stage(status, "▰▰▱▱ پاک‌سازی"):
+                await asyncio.wait_for(attempted.wait(), timeout=2)
+        status.edit_text.assert_awaited_once_with("▰▰▱▱ پاک‌سازی")
 
     async def test_large_video_uses_shared_paths_and_preserves_cached_input(self):
         from bot import build_app, media
@@ -191,9 +214,10 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(size, 20 * 1024 * 1024)
             sent = []
 
-            async def upload(*, document, **kwargs):
+            async def upload(*, document, disable_content_type_detection, **kwargs):
+                self.assertTrue(disable_content_type_detection)
                 self.assertIsInstance(document, Path)
-                self.assertEqual(document.name, "فیلم ۱-X.MKV")
+                self.assertEqual(document.name, "فیلم ۱.MKV")
                 self.assertTrue(document.is_relative_to(root))
                 self.assertGreater(document.stat().st_size, 20 * 1024 * 1024)
                 self.assertNotIn(b"AI prompt", subprocess.check_output([
